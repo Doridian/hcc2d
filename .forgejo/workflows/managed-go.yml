@@ -6,12 +6,30 @@ on:
   push:
     branches:
       - main
+  # For the cache job: the runner image gets new Go versions without a push here
+  schedule:
+    - cron: '17 11 * * *'
 
 jobs:
   check-go:
+    if: github.event_name != 'schedule'
     runs-on: nix
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v7
+      # Caches only work with the tools that wrote them, so their store paths are in the key
+      - id: key
+        run: |
+          tools="$(readlink -f "$(command -v go)" "$(command -v golangci-lint)" | sha256sum | cut -c1-16)"
+          echo "prefix=go-v1-$tools-" >> "$GITHUB_OUTPUT"
+      # Written by the cache job on main
+      - uses: https://data.forgejo.org/actions/cache/restore@v6
+        with:
+          path: |
+            /root/.cache/go-build
+            /root/.cache/golangci-lint
+            /root/go/pkg/mod
+          key: ${{ steps.key.outputs.prefix }}${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: ${{ steps.key.outputs.prefix }}
       # Go and golangci-lint come with the runner image (Go downloads a newer
       # toolchain itself if go.mod asks for one)
       - name: golangci-lint
@@ -20,3 +38,43 @@ jobs:
         run: go build ./...
       - name: Go test
         run: go test ./...
+
+  # PRs can only read caches written on main, and each runner keeps its own, so this
+  # fills both runners' whenever the dependencies or the tools change
+  cache:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - nix-manycore
+          - nix-fastcore
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+      - id: key
+        run: |
+          tools="$(readlink -f "$(command -v go)" "$(command -v golangci-lint)" | sha256sum | cut -c1-16)"
+          echo "prefix=go-v1-$tools-" >> "$GITHUB_OUTPUT"
+      # Only looks whether there is anything to do, without downloading it
+      - id: cache
+        uses: https://data.forgejo.org/actions/cache/restore@v6
+        with:
+          path: |
+            /root/.cache/go-build
+            /root/.cache/golangci-lint
+            /root/go/pkg/mod
+          key: ${{ steps.key.outputs.prefix }}${{ hashFiles('go.mod', 'go.sum') }}
+          lookup-only: true
+      # Not from an older cache, so that they don't grow forever
+      - name: Fill the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: golangci-lint run && go build ./... && go test ./...
+      - uses: https://data.forgejo.org/actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            /root/.cache/go-build
+            /root/.cache/golangci-lint
+            /root/go/pkg/mod
+          key: ${{ steps.key.outputs.prefix }}${{ hashFiles('go.mod', 'go.sum') }}
