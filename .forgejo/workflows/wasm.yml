@@ -1,0 +1,23 @@
+name: WebAssembly check
+
+# The Go check builds for Linux, which leaves out cmd/colorqr-wasm
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  check-wasm:
+    runs-on: nix
+    env:
+      GOOS: js
+      GOARCH: wasm
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+      # Go and golangci-lint come with the runner image
+      - name: golangci-lint
+        run: golangci-lint run ./cmd/colorqr-wasm
+      - name: Build
+        run: go build -o /dev/null ./cmd/colorqr-wasm
